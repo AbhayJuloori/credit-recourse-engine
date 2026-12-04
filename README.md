@@ -243,21 +243,19 @@ Response:
 
 ### Scoring latency
 
-Measured with FastAPI TestClient on a MacBook Air with an Apple M4 and
-16 GB RAM (hardware reported by `system_profiler SPHardwareDataType`).
-Each run timed 500 sequential requests after a warm-up request. The fixture
-uses a synthetic logistic regression model, MAPIE, and fixed counterfactual
-candidates with real effort ranking. Timings exclude startup, network
-transport, and DiCE search.
+`POST /score`, 500 sequential requests after one warm-up request, FastAPI TestClient in process,
+Apple M4 (16 GB), Python 3.11. Output with the git revision and platform:
+[docs/latency_benchmark.json](docs/latency_benchmark.json). The fixture uses a synthetic logistic
+regression model, MAPIE and fixed counterfactual candidates with real effort ranking, so the
+timings exclude model size effects, DiCE search, startup and network transport.
 
 | Endpoint | p50 | p95 |
 |----------|----:|----:|
-| `POST /api/recourse` before the change | 3.811 ms | 4.024 ms |
-| `POST /score` | 3.766 ms | 4.127 ms |
+| `POST /score` | 3.55 ms | 3.77 ms |
 
 ```bash
-UV_PYTHON=3.11 uv run --no-project --with-requirements requirements.txt python -m scripts.bench_latency
-# For the baseline, run with --baseline against the original recourse route.
+uv run --python 3.11 --no-project --with-requirements requirements.txt \
+  python -m scripts.bench_latency --out docs/latency_benchmark.json
 ```
 
 ---
