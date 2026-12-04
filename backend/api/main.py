@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api.routes import predict, recourse
+from backend.api.routes import predict, recourse, score
 from backend.ml.classifier import CreditClassifier
 from backend.ml.config import (
     ARTIFACTS_DIR,
@@ -105,6 +105,7 @@ app.add_middleware(
 # ── API routes ────────────────────────────────────────────────────────────────
 app.include_router(predict.router, prefix="/api", tags=["prediction"])
 app.include_router(recourse.router, prefix="/api", tags=["recourse"])
+app.include_router(score.router, tags=["prediction"])
 
 
 # ── Health ────────────────────────────────────────────────────────────────────
