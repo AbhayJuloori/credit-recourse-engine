@@ -245,17 +245,17 @@ Response:
 
 `POST /score`, 500 sequential requests after one warm-up request, FastAPI TestClient in process,
 Apple M4 (16 GB), Python 3.11. Output with the git revision and platform:
-[docs/latency_benchmark.json](docs/latency_benchmark.json). The fixture uses a synthetic logistic
+[benchmarks/latency.json](benchmarks/latency.json). The fixture uses a synthetic logistic
 regression model, MAPIE and fixed counterfactual candidates with real effort ranking, so the
 timings exclude model size effects, DiCE search, startup and network transport.
 
 | Endpoint | p50 | p95 |
 |----------|----:|----:|
-| `POST /score` | 3.55 ms | 3.77 ms |
+| `POST /score` | 3.84 ms | 4.50 ms |
 
 ```bash
 uv run --python 3.11 --no-project --with-requirements requirements.txt \
-  python -m scripts.bench_latency --out docs/latency_benchmark.json
+  python -m scripts.bench_latency --out benchmarks/latency.json
 ```
 
 ---

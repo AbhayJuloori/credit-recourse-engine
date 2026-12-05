@@ -20,7 +20,7 @@ REQUESTS = 500
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", action="store_true", help="Time the legacy recourse endpoint.")
-    parser.add_argument("--out", help="write the result as JSON here, e.g. docs/latency_benchmark.json")
+    parser.add_argument("--out", help="write the result as JSON here, e.g. benchmarks/latency.json")
     args = parser.parse_args()
     endpoint = "/api/recourse" if args.baseline else "/score"
     payload = {"applicant": APPLICANT} if args.baseline else APPLICANT
@@ -44,9 +44,15 @@ def main():
         result = {"endpoint": endpoint, "requests": len(timings), "p50_ms": round(float(p50), 3),
                   "p95_ms": round(float(p95), 3), "git_rev": _run(["git", "rev-parse", "--short", "HEAD"]),
                   "cpu": _run(["sysctl", "-n", "machdep.cpu.brand_string"]) or platform.processor(),
+                  "memory_gb": _memory_gb(),
                   "platform": platform.platform(), "python": platform.python_version(),
                   "client": "FastAPI TestClient, in process, sequential, 1 warm-up request excluded"}
         Path(args.out).write_text(json.dumps(result, indent=2) + "\n")
+
+
+def _memory_gb():
+    out = _run(["sysctl", "-n", "hw.memsize"])  # macOS; elsewhere left blank
+    return round(int(out) / 2**30) if out.isdigit() else None
 
 
 def _run(cmd):

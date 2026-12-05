@@ -1,0 +1,12 @@
+{
+  "endpoint": "/score",
+  "requests": 500,
+  "p50_ms": 3.839,
+  "p95_ms": 4.496,
+  "git_rev": "24280ec",
+  "cpu": "Apple M4",
+  "memory_gb": 16,
+  "platform": "macOS-26.5.1-arm64-arm-64bit",
+  "python": "3.11.15",
+  "client": "FastAPI TestClient, in process, sequential, 1 warm-up request excluded"
+}
