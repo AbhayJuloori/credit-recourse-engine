@@ -32,6 +32,7 @@ from backend.ml.config import (
 from backend.ml.counterfactuals import CounterfactualGenerator
 from backend.ml.feature_engineering import build_features, encode_categoricals
 from backend.ml.grey_zone import GreyZonePredictor
+from backend.scripts.train import split_and_fit
 
 logging.basicConfig(
     level=logging.INFO,
@@ -63,20 +64,11 @@ def main():
     TARGET_COL, ID_COL = "TARGET", "SK_ID_CURR"
     y = df[TARGET_COL].copy()
     X_raw = df.drop(columns=[c for c in [TARGET_COL, ID_COL] if c in df.columns])
-    X_enc, _ = encode_categoricals(X_raw, encoders=label_encoders)
-    X_enc = X_enc.replace([np.inf, -np.inf], np.nan)
-    X_enc = X_enc[feature_names]   # align columns exactly
-
-    # Reproduce the same splits as train.py
-    X_temp, X_cal, y_temp, y_cal = train_test_split(
-        X_enc, y, test_size=CALIBRATION_SIZE, stratify=y, random_state=RANDOM_STATE
-    )
-    X_train, _, y_train, _ = train_test_split(
-        X_temp, y_temp,
-        test_size=TEST_SIZE / (1 - CALIBRATION_SIZE),
-        stratify=y_temp,
-        random_state=RANDOM_STATE,
-    )
+    # Reproduce train.py's split-then-fit exactly (same seed, same fitting rows)
+    parts = split_and_fit(X_raw, y)
+    X_train, y_train = parts["train"]
+    X_cal, y_cal = parts["cal"]
+    X_train, X_cal = X_train[feature_names], X_cal[feature_names]
     logger.info(f"Cal: {len(X_cal)} | Train sample available: {len(X_train)}")
 
     # ── Stage 5: MAPIE calibration ────────────────────────────────────────────

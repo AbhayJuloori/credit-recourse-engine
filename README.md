@@ -33,16 +33,16 @@ This project builds the missing layers.
 ```
 [1] XGBoost Classifier
     Trained on Home Credit Default Risk (307k rows, 300+ engineered features).
-    Outputs P(default). Achieves 0.80+ AUC with full feature engineering.
+    Outputs P(default). Held-out test AUC 0.787 (46,127 applicants; benchmarks/model_eval.json).
     → xgboost, optuna (Bayesian search, not grid search)
 
         ↓
 
-[2] Conformal Grey Zone: MAPIE RAPS
+[2] Conformal Grey Zone: MAPIE LAC
     Wraps the classifier in a conformal predictor.
     Each application gets: Approve / Grey Zone / Deny.
     Grey Zone = model confidence is too low to auto-deny. Treat differently.
-    → mapie (RAPS method, 90% coverage)
+    → mapie (LAC method, split conformal, 90% target coverage; RAPS is multiclass-only)
 
         ↓
 
@@ -76,7 +76,7 @@ This project builds the missing layers.
 | Choice | What | Why |
 |--------|------|-----|
 | Bayesian HP search | Optuna TPE instead of grid search | More efficient, signals seniority |
-| Conformal prediction | MAPIE RAPS at 90% coverage | Statistically valid uncertainty, better than softmax confidence |
+| Conformal prediction | MAPIE LAC at 90% target coverage | Statistically valid uncertainty, better than softmax confidence |
 | Genetic DiCE backend | `method='genetic'` | No differentiable model needed, better path diversity with XGBoost |
 | Effort normalisation | Δ / σ × time_weight | Comparable across features with different scales and units |
 | Imputation at inference | Training medians for missing features | Loan officer enters only key fields; rest imputed realistically |
@@ -127,12 +127,36 @@ make train
 ```
 
 Expected: **90–180 minutes** on a modern laptop.
-Expected AUC: **0.80–0.82** (with all supplementary tables).
+Preprocessing (label encoders, feature statistics) is fit after the split, on train + val
+only. Calibration and test rows are never fitted on. The run writes held-out test AUC and
+conformal set coverage to `benchmarks/model_eval.json`.
+
+Latest run (15 Optuna trials, 45 minutes on an Apple M4): split 169,130 train / 46,127 val /
+46,127 calibration / 46,127 test. On the untouched test split, AUC is 0.787 and the 90% conformal
+sets contain the true label for 0.900 of applicants. 34.3% land in the grey zone (both labels in
+the set) and go to manual review. Earlier README figures (AUC 0.80-0.82) came from a pipeline that
+fit encoders on every row and reported the validation AUC used for model selection; they are
+withdrawn.
+
+### Segment review
+
+`python -m backend.scripts.segment_review` checks the conformal decisions by borrower segment on
+the same test split and writes `benchmarks/segment_review.md` and `.json`. Coverage holds on
+average (0.900), but split conformal guarantees it only marginally, not within groups:
+
+- Applicants under 30: coverage 0.828, more than 5 points under nominal (flagged), with 43.7%
+  referred to review and 22.1% denied.
+- Men: 0.869 vs women 0.915. Ages 60+: 0.956.
+- Recourse: DiCE found at least one feasible path for 96.3% of a random sample of 300 referred
+  or denied applicants. Per-segment samples are small.
+
+Segments under 200 applicants are flagged rather than read. A group-conditional (Mondrian)
+calibration by age band would be the next step if the under-30 gap matters for a decision.
 
 Progress is logged to stdout:
 ```
 [1/6] Building feature matrix…
-[2/6] Encoding categorical features…
+[2/6] Splitting, then encoding on training rows only…
 [3/6] Splitting data…
 [4/6] Training XGBoost with Optuna… (60 trials)
 [5/6] Calibrating MAPIE grey zone predictor…

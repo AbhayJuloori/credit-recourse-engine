@@ -27,9 +27,10 @@ TRAINING_SAMPLE_PATH = ARTIFACTS_DIR / "training_sample.pkl"
 
 # ── Model ────────────────────────────────────────────────────────────────────
 RANDOM_STATE = 42
-TEST_SIZE = 0.15       # 15% test hold-out
+TEST_SIZE = 0.15       # 15% validation for Optuna early stopping and model selection
+HOLDOUT_SIZE = 0.15    # 15% untouched test split: reported AUC and conformal coverage
 CALIBRATION_SIZE = 0.15  # 15% for MAPIE calibration
-OPTUNA_TRIALS = 100
+OPTUNA_TRIALS = int(os.environ.get("OPTUNA_TRIALS", 100))
 OPTUNA_TIMEOUT = None   # No timeout — run all 100 trials
 
 # Optuna SQLite storage — persists study so it can be resumed if interrupted
