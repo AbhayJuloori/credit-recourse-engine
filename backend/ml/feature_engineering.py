@@ -445,7 +445,8 @@ def encode_categoricals(
     """
     Label-encode all object columns.
 
-    If encoders is None, fit new encoders on df.
+    If encoders is None, fit new encoders on df. With fitted encoders, unseen
+    categories are encoded as NaN.
     Returns (encoded_df, encoders_dict).
     """
     from sklearn.preprocessing import LabelEncoder
@@ -454,10 +455,14 @@ def encode_categoricals(
     fitted = encoders or {}
 
     for col in df.select_dtypes("object").columns:
-        le = fitted.get(col, LabelEncoder())
+        values = df[col].astype(str).fillna("NaN")
         if col not in fitted:
-            le.fit(df[col].astype(str).fillna("NaN"))
-            fitted[col] = le
-        df[col] = le.transform(df[col].astype(str).fillna("NaN"))
+            fitted[col] = LabelEncoder().fit(values)
+        le = fitted[col]
+        # categories the encoder never saw (rows outside the fitting split) become missing
+        known = values.isin(le.classes_)
+        codes = pd.Series(np.nan, index=df.index)
+        codes[known] = le.transform(values[known])
+        df[col] = codes
 
     return df, fitted

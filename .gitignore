@@ -49,3 +49,4 @@ docs/
 
 # Optuna study DB (artifact, not needed on GitHub)
 *.db
+backend/artifacts/optuna_study.db

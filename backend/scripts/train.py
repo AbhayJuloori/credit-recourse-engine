@@ -6,15 +6,15 @@ Run from the project root:
 
 Pipeline stages:
     1. Feature engineering (all 6 tables)
-    2. Label encoding of categoricals
-    3. Train/val/calibration split
+    2. Train/val/calibration/test split
+    3. Label encoding and feature statistics, fit on train + val only
     4. XGBoost + Optuna hyperparameter search
     5. MAPIE calibration (grey zone)
     6. DiCE setup (counterfactual generator)
     7. Save all artifacts
 
 Expected runtime: 90–180 minutes on a MacBook M-chip.
-Expected AUC:     0.80–0.82 with all supplementary tables.
+Held-out AUC and conformal coverage are written to benchmarks/model_eval.json.
 """
 
 import logging
@@ -39,6 +39,7 @@ from backend.ml.config import (
     DICE_TRAINING_SAMPLE_SIZE,
     FEATURE_NAMES_PATH,
     FEATURE_STATS_PATH,
+    HOLDOUT_SIZE,
     LABEL_ENCODERS_PATH,
     MAPIE_PATH,
     MODEL_PATH,
@@ -61,7 +62,91 @@ logging.basicConfig(
 logger = logging.getLogger("train")
 
 
+def split_and_fit(X_raw: pd.DataFrame, y: pd.Series) -> dict:
+    """Split into train / val / cal / test before any fitting.
+
+    Label encoders and feature statistics are fit on train + val only (the rows the final
+    model is trained on). Calibration and test rows are transformed, never fitted on.
+    """
+    X_dev, X_test, y_dev, y_test = train_test_split(
+        X_raw, y, test_size=HOLDOUT_SIZE, stratify=y, random_state=RANDOM_STATE)
+    X_rest, X_cal, y_rest, y_cal = train_test_split(
+        X_dev, y_dev, test_size=CALIBRATION_SIZE / (1 - HOLDOUT_SIZE), stratify=y_dev,
+        random_state=RANDOM_STATE)
+    X_train, X_val, y_train, y_val = train_test_split(
+        X_rest, y_rest, test_size=TEST_SIZE / (1 - HOLDOUT_SIZE - CALIBRATION_SIZE), stratify=y_rest,
+        random_state=RANDOM_STATE)
+
+    fit_rows = pd.concat([X_train, X_val])
+    _, encoders = encode_categoricals(fit_rows)
+
+    def prep(X):
+        X_enc, _ = encode_categoricals(X, encoders)
+        return X_enc.replace([np.inf, -np.inf], np.nan)
+
+    fit_enc = prep(fit_rows)
+    feature_stats = {
+        "mean": fit_enc.mean().to_dict(),
+        "std": fit_enc.std().to_dict(),
+        "median": fit_enc.median().to_dict(),
+        "min": fit_enc.min().to_dict(),
+        "max": fit_enc.max().to_dict(),
+    }
+    return {
+        "train": (prep(X_train), y_train), "val": (prep(X_val), y_val),
+        "cal": (prep(X_cal), y_cal), "test": (prep(X_test), y_test),
+        "encoders": encoders, "feature_stats": feature_stats,
+    }
+
+
+def evaluate_holdout(model, gzp: GreyZonePredictor, X_test: pd.DataFrame, y_test: pd.Series) -> dict:
+    """AUC and conformal set coverage on rows no fitting step has seen."""
+    from sklearn.metrics import roc_auc_score
+
+    proba = model.predict_proba(X_test)[:, 1]
+    _, y_psets = gzp.mapie.predict(X_test, alpha=gzp.alpha, include_last_label=True)
+    sets = y_psets[:, :, 0]
+    covered = sets[np.arange(len(y_test)), y_test.to_numpy().astype(int)]
+    sizes = sets.sum(axis=1)
+    return {
+        "n": int(len(y_test)),
+        "auc": float(roc_auc_score(y_test, proba)),
+        "set_coverage": float(covered.mean()),
+        "target_coverage": float(1 - gzp.alpha),
+        "grey_zone_rate": float((sizes == 2).mean()),
+        "empty_set_rate": float((sizes == 0).mean()),
+    }
+
+
+def write_eval(val_auc: float, cal_stats: dict, test_eval: dict, parts: dict, started: float) -> None:
+    import json
+    import platform
+    import subprocess
+    import time
+
+    rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                         cwd=PROJECT_ROOT).stdout.strip()
+    out = {
+        "git_rev": rev,
+        "python": platform.python_version(),
+        "optuna_trials": OPTUNA_TRIALS,
+        "split_rows": {k: int(len(parts[k][1])) for k in ("train", "val", "cal", "test")},
+        "preprocessing_fit_on": "train + val",
+        "optuna_best_val_auc": float(val_auc),
+        "calibration": cal_stats,
+        "test": test_eval,
+        "minutes": round((time.time() - started) / 60, 1),
+    }
+    path = PROJECT_ROOT / "benchmarks" / "model_eval.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(out, indent=2, default=float) + "\n")
+    logger.info(f"Evaluation written → {path}")
+
+
 def main():
+    import time
+
+    started = time.time()
     logger.info("=" * 60)
     logger.info("Credit Recourse Engine — Training Pipeline")
     logger.info("=" * 60)
@@ -78,48 +163,19 @@ def main():
     drop_cols = [TARGET_COL, ID_COL]
     X_raw = df.drop(columns=[c for c in drop_cols if c in df.columns])
 
-    # ── Stage 2: Encode categoricals ─────────────────────────────────────────
-    logger.info("\n[2/6] Encoding categorical features…")
-    X_enc, label_encoders = encode_categoricals(X_raw)
-    joblib.dump(label_encoders, LABEL_ENCODERS_PATH)
-    logger.info(f"Encoded features: {X_enc.shape[1]} columns")
-
-    # Replace inf values
-    X_enc = X_enc.replace([np.inf, -np.inf], np.nan)
-
-    feature_names = list(X_enc.columns)
+    # ── Stages 2-3: Split first, then fit preprocessing on development rows ──
+    logger.info("\n[2/6] Splitting, then encoding on training rows only…")
+    parts = split_and_fit(X_raw, y)
+    X_train, y_train = parts["train"]
+    X_val, y_val = parts["val"]
+    X_cal, y_cal = parts["cal"]
+    X_test, y_test = parts["test"]
+    joblib.dump(parts["encoders"], LABEL_ENCODERS_PATH)
+    feature_names = list(X_train.columns)
     joblib.dump(feature_names, FEATURE_NAMES_PATH)
+    joblib.dump(parts["feature_stats"], FEATURE_STATS_PATH)
 
-    # Feature statistics for effort ranker + imputation
-    feature_stats = {
-        "mean": X_enc.mean().to_dict(),
-        "std": X_enc.std().to_dict(),
-        "median": X_enc.median().to_dict(),
-        "min": X_enc.min().to_dict(),
-        "max": X_enc.max().to_dict(),
-    }
-    joblib.dump(feature_stats, FEATURE_STATS_PATH)
-    logger.info("Feature stats saved.")
-
-    # ── Stage 3: Split ────────────────────────────────────────────────────────
-    logger.info("\n[3/6] Splitting data…")
-
-    # First split off calibration set (for MAPIE)
-    X_temp, X_cal, y_temp, y_cal = train_test_split(
-        X_enc, y,
-        test_size=CALIBRATION_SIZE,
-        stratify=y,
-        random_state=RANDOM_STATE,
-    )
-    # Then split train/val
-    X_train, X_val, y_train, y_val = train_test_split(
-        X_temp, y_temp,
-        test_size=TEST_SIZE / (1 - CALIBRATION_SIZE),
-        stratify=y_temp,
-        random_state=RANDOM_STATE,
-    )
-
-    logger.info(f"Train: {len(X_train)} rows | Val: {len(X_val)} | Cal: {len(X_cal)}")
+    logger.info(f"Train: {len(X_train)} | Val: {len(X_val)} | Cal: {len(X_cal)} | Test: {len(X_test)}")
     logger.info(f"Default rate — train: {y_train.mean():.2%} | val: {y_val.mean():.2%}")
 
     # ── Stage 4: Train XGBoost + Optuna ──────────────────────────────────────
@@ -144,6 +200,10 @@ def main():
     logger.info(f"Grey zone stats: {cal_stats}")
     gzp.save(MAPIE_PATH)
     logger.info(f"MAPIE saved → {MAPIE_PATH}")
+
+    test_eval = evaluate_holdout(clf.model, gzp, X_test, y_test)
+    logger.info(f"Held-out test: {test_eval}")
+    write_eval(best_auc, cal_stats, test_eval, parts, started)
 
     # ── Stage 6: DiCE setup ────────────────────────────────────────────────────
     logger.info("\n[6/6] Setting up DiCE counterfactual generator…")
