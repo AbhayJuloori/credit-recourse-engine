@@ -174,6 +174,16 @@ Six tables aggregated per applicant:
 
 ## API Reference
 
+### `POST /score`
+
+Send the same applicant JSON as `/api/predict`. The response includes `score`
+(probability of default), `conformal_tier` (`approve`, `grey`, or `deny`),
+and `nominal_coverage` (the calibrated predictor's configured target, computed
+as one minus alpha). The `recourse_actions` field contains the top-ranked paths
+in the `/api/recourse` path format, including the action steps for each path.
+It is empty for approved applicants or when recourse is unavailable. Missing
+scoring or conformal artifacts return HTTP Service Unavailable.
+
 ### `POST /api/predict`
 
 ```json
@@ -231,9 +241,36 @@ Response:
 }
 ```
 
+### Scoring latency
+
+`POST /score`, 500 sequential requests after one warm-up request, FastAPI TestClient in process,
+Apple M4 (16 GB), Python 3.11. Output with the git revision and platform:
+[benchmarks/latency.json](benchmarks/latency.json). The fixture uses a synthetic logistic
+regression model, MAPIE and fixed counterfactual candidates with real effort ranking, so the
+timings exclude model size effects, DiCE search, startup and network transport.
+
+| Endpoint | p50 | p95 |
+|----------|----:|----:|
+| `POST /score` | 3.84 ms | 4.50 ms |
+
+```bash
+uv run --python 3.11 --no-project --with-requirements requirements.txt \
+  python -m scripts.bench_latency --out benchmarks/latency.json
+```
+
 ---
 
 ## Deployment (Free)
+
+### Docker serving target
+
+```bash
+docker build --target serving -t credit-recourse-serving .
+docker run --rm -p 7860:7860 credit-recourse-serving
+```
+
+The container loads the artifacts from `backend/artifacts/` at startup and
+serves `POST /score` alongside the existing API.
 
 ### Hugging Face Spaces
 

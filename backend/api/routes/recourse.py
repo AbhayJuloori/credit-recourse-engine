@@ -15,6 +15,7 @@ POST /api/recourse
 """
 
 import logging
+from threading import Lock
 from typing import Optional
 
 import numpy as np
@@ -28,6 +29,7 @@ from backend.ml.effort_ranker import EffortRanker, format_ranked_paths_for_api
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_generation_lock = Lock()
 
 
 # ── Request / Response models ─────────────────────────────────────────────────
@@ -53,7 +55,7 @@ class RecoursePathItem(BaseModel):
     effort_score: float
     composite_score: float
     time_estimate: str
-    steps: list
+    steps: list[RecourseStep]
 
 
 class RecourseResponse(BaseModel):
@@ -68,20 +70,22 @@ class RecourseResponse(BaseModel):
 # ── Endpoint ──────────────────────────────────────────────────────────────────
 
 @router.post("/recourse", response_model=RecourseResponse)
-async def get_recourse(request: Request, body: RecourseRequest):
+def get_recourse(request: Request, body: RecourseRequest):
     """
     Generate ranked recourse paths for a grey-zone or denied applicant.
     """
-    state = request.app.state
+    return evaluate_recourse(
+        request.app.state, body.applicant, min(body.num_paths or TOP_K_PATHS, 5)
+    )
+
+
+def evaluate_recourse(state, features: ApplicantFeatures, top_k: int) -> RecourseResponse:
 
     if state.classifier is None:
         raise HTTPException(
             status_code=503,
             detail="Model not loaded. Run training pipeline first.",
         )
-
-    features = body.applicant
-    top_k = min(body.num_paths or TOP_K_PATHS, 5)
 
     # ── Build feature row ─────────────────────────────────────────────────────
     X = _build_feature_row(
@@ -124,11 +128,13 @@ async def get_recourse(request: Request, body: RecourseRequest):
             message="Counterfactual generator not available. Run train.py first.",
         )
 
-    paths = state.cf_generator.generate(
-        instance=X,
-        num_cfs=NUM_COUNTERFACTUALS,
-        desired_class=0,   # flip to Approve
-    )
+    # DiCE mutates its shared explainer during generation.
+    with _generation_lock:
+        paths = state.cf_generator.generate(
+            instance=X,
+            num_cfs=NUM_COUNTERFACTUALS,
+            desired_class=0,   # flip to Approve
+        )
 
     if not paths:
         return RecourseResponse(
